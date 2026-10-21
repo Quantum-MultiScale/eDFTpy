@@ -520,7 +520,8 @@ def _get_mt_screening(grid, mt):
     from dftpy.functional.martyna_tuckerman import MartynaTuckerman
     Lb = float(grid.lattice[0][0]) #already in Bohr
     sprint('Using MT screening (alpha = sqrt(7/Lb)) on grid with Lb = ', Lb)
-    return MartynaTuckerman(grid, alpha=np.sqrt(7/Lb))
+    return MartynaTuckerman(grid)
+    # return MartynaTuckerman(grid, alpha=np.sqrt(7/Lb))
 
 def config2total_evaluator(config, ions, grid, pplist = None, total_evaluator= None, mt = False, cell_change = None, pseudo = None):
     keysys = "GSYSTEM"
@@ -831,6 +832,8 @@ def config2driver(config, keysys, ions, grid, pplist = None, total_evaluator = N
         raise AttributeError("Not support change the cell")
 
     if cell_change == 'position' :
+        # own functionals (PSEUDO) at the new positions: old evaluator -> new embed_evaluator
+        driver.evaluator = embed_evaluator
         if task == 'optical' :
             driver.update_workspace(subcell, update = 1)
         else :
