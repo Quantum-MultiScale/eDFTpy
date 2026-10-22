@@ -377,11 +377,7 @@ def config2total_embed(config, driver = None, optimizer = None, mt = False, **kw
         if driver.technique != 'KS' :
             raise AttributeError("Sorry config2total_embed only support KS subsystem yet.")
         # Check if has cell-cut
-        has_cell_cut = False
-        if "cell" in config[driver.key] and "split" in config[driver.key]["cell"]:
-            cellsplit = config[driver.key]["cell"]["split"]
-            if cellsplit is not None and any(x > 0 for x in cellsplit):
-                has_cell_cut = True
+        has_cell_cut = is_cell_cut(config[driver.key].get("cell"))
         if not mt :
             subkeys = [key for key in config if key.startswith('SUB')]
             for keysys in subkeys:
@@ -508,6 +504,14 @@ def config2graphtopo(config, graphtopo = None, scale = None):
     sprint('Number of processors for each subsystem : \n ', f_str, comm = graphtopo.comm)
     return graphtopo
 
+def is_cell_cut(cell):
+    """Subsystem on a smaller box than GSYSTEM: cell-split (fraction) or cell-cut (vacuum, A)."""
+    for key in ('split', 'cut'):
+        value = cell.get(key) if cell else None
+        if value is not None and np.any(np.asarray(value, dtype=float) > 0):
+            return True
+    return False
+
 def _get_mt_screening(grid, mt):
     """
     Build a Martyna-Tuckerman isolated-boundary Coulomb screening object for `grid`,
@@ -612,10 +616,7 @@ def config2embed_evaluator(config, keysys, ions, grid, pplist = None, cell_chang
     # GSYSTEM's, a different problem MT here doesn't address.
     mt = config[keysys].get("mt", False)
     if mt :
-        has_cell_cut = False
-        cellsplit = config[keysys].get("cell", {}).get("split")
-        if cellsplit is not None and any(x > 0 for x in cellsplit):
-            has_cell_cut = True
+        has_cell_cut = is_cell_cut(config[keysys].get("cell"))
         if has_cell_cut :
             sprint('Warning: MT embedding is not supported with cell-cut, disabling MT for ', keysys)
             mt = False

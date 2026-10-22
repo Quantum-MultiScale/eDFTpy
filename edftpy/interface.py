@@ -5,7 +5,7 @@ from dftpy.constants import ENERGY_CONV, STRESS_CONV
 from edftpy.io import write, read
 from edftpy.properties import get_electrostatic_potential
 
-from edftpy.api.parse_config import config2optimizer, config2total_embed
+from edftpy.api.parse_config import config2optimizer, config2total_embed, is_cell_cut
 from edftpy.mpi import graphtopo, sprint
 
 from edftpy.utils.common import Field, Grid
@@ -120,6 +120,32 @@ def write_cell_cut_sidecar(outfile, driver, optimizer):
         full_nr = np.asarray(optimizer.gsystem.grid.nrR, dtype = int),
     )
 
+def cell_cut_own_hartree_pseudo(driver, optimizer, global_grid, index, skip = ()):
+    """Own periodic v_H[n_I] + v_PSEUDO[I] of a cell-cut subsystem on its local box, for the terms not in `skip`
+    (the embed functionals): density placed on the global cell via index, ions shifted to the global frame,
+    cropped back via index. Removed from the written EP so it equals v[n] - v[n_I](KE+XC+H+PP) as without cell-cut."""
+    from edftpy.functional import Hartree
+    from dftpy.ions import Ions
+    rho = np.array(driver.density)
+    if rho.ndim == 4 : rho = rho.sum(axis = 0)
+    v = np.zeros(rho.shape)
+    removed = [key for key in ('HARTREE', 'PSEUDO') if key not in skip]
+    if not removed : return v
+    density_data = np.zeros(global_grid.nrR)
+    density_data[index] = rho
+    density_own = Field(global_grid, data=density_data)
+    if 'HARTREE' in removed :
+        v += np.array(Hartree()(density_own, calcType=['V']).potential)[index]
+    if 'PSEUDO' in removed :
+        origin = (np.array(driver.subcell.grid.shift) / np.array(global_grid.nrR)) @ np.array(global_grid.lattice)
+        ions = Ions(numbers = driver.subcell.ions.numbers,
+                    positions = np.array(driver.subcell.ions.positions) + origin,
+                    cell = global_grid.lattice)
+        pseudo = optimizer.gsystem.total_evaluator.funcdicts['PSEUDO'].restart(grid=global_grid, ions=ions, duplicate=True)
+        v += np.array(pseudo(density_own, calcType=['V']).potential)[index]
+    sprint("Cell-cut embedpot: own", " + ".join(removed), "removed (written EP = v[n] - v[n_I], all terms)")
+    return v
+
 def optimize_embed(config, optimizer, lprint = False, mt = False, **kwargs):
     if not lprint :
         subkeys = [key for key in config if key.startswith('SUB')]
@@ -134,13 +160,7 @@ def optimize_embed(config, optimizer, lprint = False, mt = False, **kwargs):
         removed = optimizer.gsystem.total_evaluator.update_functional(remove = remove)
         optimizer.set_global_potential()
         optimizer.gsystem.total_evaluator.update_functional(add = removed)
-        has_cell_cut = False
-        for subkey in config:
-            if subkey.startswith('SUB') and "cell" in config[subkey] and "split" in config[subkey]["cell"]:
-                cellsplit = config[subkey]["cell"]["split"]
-                if cellsplit is not None and any(x > 0 for x in cellsplit):
-                    has_cell_cut = True
-                    break
+        has_cell_cut = any(is_cell_cut(config[subkey].get("cell")) for subkey in config if subkey.startswith('SUB'))
         if not mt :
             subkeys = [key for key in config if key.startswith('SUB')]
             for keysys in subkeys:
@@ -258,7 +278,10 @@ def optimize_embed(config, optimizer, lprint = False, mt = False, **kwargs):
                         else :
                             sprint("Using Cell-cut")
                             subsystem_potential = -driver.total_embed(driver.density, calcType = ['V']).potential
-                            potential = driver.evaluator.global_potential - subsystem_potential
+                            # own HARTREE/PSEUDO not in embed (periodic, global cell, cropped back): v_emb = v[n] - v[n_I](KE+XC+H+PP)
+                            own_hp = cell_cut_own_hartree_pseudo(driver, optimizer, global_grid, index,
+                                                                 skip = driver.total_embed.funcdicts)
+                            potential = driver.evaluator.global_potential - subsystem_potential - own_hp
                             write(outfile, potential - dke, driver.subcell.ions, data_type = 'potential')
                             write_cell_cut_sidecar(outfile, driver, optimizer)
                     else:
